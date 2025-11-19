@@ -1,0 +1,158 @@
+#include <Arduino.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/queue.h"
+#include "esp_task_wdt.h"
+#include <vector>
+
+
+#define LED_PIN 2
+
+String simulatedNetworks[] = {
+  "MinhaRedeCasa",
+  "RedeLaboratorio",
+  "WiFi-Seguro-2",
+  "RedeEstranha_X",
+  "HackerNet_5G"
+};
+
+struct Alert {
+  String ssid;
+  unsigned long timestamp_ms;
+};
+
+SemaphoreHandle_t secureListMutex;
+QueueHandle_t alertQueue;
+std::vector<String>* secureList = nullptr;
+
+
+String getCurrentSSID() {
+  int idx = random(0, 5);
+  return simulatedNetworks[idx];
+}
+
+bool isSSIDSecure(const String &ssid) {
+  bool ok = false;
+
+  if (xSemaphoreTake(secureListMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+
+    for (auto &s : *secureList) {
+      if (s == ssid) {
+        ok = true;
+        break;
+      }
+    }
+
+    xSemaphoreGive(secureListMutex);
+  }
+
+  return ok;
+}
+
+
+
+void MonitorTask(void *param) {
+  esp_task_wdt_add(NULL);
+
+  for(;;) {
+    esp_task_wdt_reset();
+
+    String ssid = getCurrentSSID();
+    Serial.print("[MON] Rede atual: ");
+    Serial.println(ssid);
+
+    if (!isSSIDSecure(ssid)) {
+      Serial.println("[MON] REDE NÃO AUTORIZADA!");
+
+      Alert a = { ssid, millis() };
+      xQueueSend(alertQueue, &a, pdMS_TO_TICKS(100));
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(2000));
+  }
+}
+
+
+
+void LoggerTask(void *param) {
+  esp_task_wdt_add(NULL);
+
+  Alert a;
+
+  for(;;) {
+    esp_task_wdt_reset();
+
+    if (xQueueReceive(alertQueue, &a, portMAX_DELAY)) {
+      Serial.println("====== ALERTA GERADO ======");
+      Serial.print("SSID: ");
+      Serial.println(a.ssid);
+      Serial.print("Timestamp: ");
+      Serial.println(a.timestamp_ms);
+      Serial.println("===========================");
+
+
+      for (int i = 0; i < 3; i++) {
+        digitalWrite(LED_PIN, HIGH);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        digitalWrite(LED_PIN, LOW);
+        vTaskDelay(pdMS_TO_TICKS(200));
+      }
+    }
+  }
+}
+
+void WiFiSimTask(void *param) {
+  esp_task_wdt_add(NULL);
+
+  for(;;) {
+    esp_task_wdt_reset();
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
+
+
+void setup() {
+  Serial.begin(115200);
+  delay(800);
+
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+
+  
+  secureListMutex = xSemaphoreCreateMutex();
+
+  
+  alertQueue = xQueueCreate(10, sizeof(Alert));
+
+  
+  secureList = new std::vector<String>();
+  secureList->push_back("MinhaRedeCasa");
+  secureList->push_back("RedeLaboratorio");
+  secureList->push_back("WiFi-Seguro-2");
+  secureList->push_back("EmpresaWifi");
+  secureList->push_back("ESP32-Teste");
+
+  Serial.println("[SETUP] Lista de redes seguras carregada.");
+
+  
+  static esp_task_wdt_config_t wdt_config = {
+    .timeout_ms = 10000,
+    .trigger_panic = true
+  };
+
+  esp_task_wdt_init(&wdt_config);
+  Serial.println("[SETUP] WDT configurado.");
+
+
+  xTaskCreatePinnedToCore(WiFiSimTask, "WifiSim", 4096, NULL, 3, NULL, 1);
+  xTaskCreatePinnedToCore(MonitorTask, "Monitor", 4096, NULL, 2, NULL, 1);
+  xTaskCreatePinnedToCore(LoggerTask, "Logger", 4096, NULL, 1, NULL, 1);
+
+  Serial.println("[SETUP] Tarefas criadas.");
+}
+
+
+void loop() {
+  vTaskDelay(pdMS_TO_TICKS(1000));
+}
